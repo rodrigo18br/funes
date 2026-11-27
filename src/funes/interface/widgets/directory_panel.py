@@ -31,7 +31,12 @@ class DirectoryTreePanel(FunesWidget):
     remove_requested = pyqtSignal(str)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
+        super().__init__(
+            parent,
+            layout_type=QVBoxLayout,
+            margins=(14, 14, 14, 14),
+            spacing=10,
+        )
         self._selected_directory: Optional[str] = None
         self._items_by_path: dict[str, QListWidgetItem] = {}
         self._rows_by_path: dict[str, DirectoryRowWidget] = {}
@@ -41,9 +46,7 @@ class DirectoryTreePanel(FunesWidget):
         self.setMinimumWidth(260)
         self.setMaximumWidth(360)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(10)
+        layout = self.layout()
         title = QLabel("Library")
         title.setObjectName("panelTitle")
         layout.addWidget(title)
@@ -172,12 +175,15 @@ class DirectoryRowWidget(FunesWidget):
         importing: bool,
         parent: Optional[QWidget] = None,
     ) -> None:
-        super().__init__(parent)
+        super().__init__(
+            parent,
+            layout_type=QHBoxLayout,
+            margins=(8, 6, 4, 6),
+            spacing=8,
+        )
         self._directory = directory
         self.setObjectName("directoryRow")
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 6, 4, 6)
-        layout.setSpacing(8)
+        layout = self.layout()
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
         text_layout.setSpacing(2)

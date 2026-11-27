@@ -15,11 +15,14 @@ class SearchBar(FunesWidget):
     search_requested = pyqtSignal(str, object)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
+        super().__init__(
+            parent,
+            layout_type=QHBoxLayout,
+            margins=(0, 0, 0, 0),
+            spacing=8,
+        )
         self._current_directory: Optional[str] = None
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout = self.layout()
 
         self.input = QLineEdit()
         self.input.setObjectName("searchInput")

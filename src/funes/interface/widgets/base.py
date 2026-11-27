@@ -5,7 +5,14 @@ from typing import Optional
 
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QPainter
-from PyQt6.QtWidgets import QFrame, QLabel, QStyle, QStyleOptionFrame, QWidget
+from PyQt6.QtWidgets import (
+    QFrame,
+    QLabel,
+    QLayout,
+    QStyle,
+    QStyleOptionFrame,
+    QWidget,
+)
 
 
 class ElideLabel(QLabel):
@@ -58,6 +65,29 @@ class ElideLabel(QLabel):
 
 class FunesWidget(QWidget):
     """Base widget for shared interface components."""
+
+    def __init__(
+        self,
+        parent: Optional[QWidget] = None,
+        *,
+        layout_type: Optional[type[QLayout]] = None,
+        margins: Optional[tuple[int, int, int, int]] = None,
+        spacing: Optional[int] = None,
+        alignment: Optional[Qt.AlignmentFlag] = None,
+    ) -> None:
+        super().__init__(parent)
+        if layout_type is None:
+            if margins is not None or spacing is not None or alignment is not None:
+                raise ValueError("layout settings require a layout type")
+            return
+
+        layout = layout_type(self)
+        if margins is not None:
+            layout.setContentsMargins(*margins)
+        if spacing is not None:
+            layout.setSpacing(spacing)
+        if alignment is not None:
+            layout.setAlignment(alignment)
 
 
 class Separator(QFrame):

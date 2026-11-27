@@ -27,10 +27,13 @@ class DirectoryContentsView(FunesWidget):
     next_batch_requested = pyqtSignal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+        super().__init__(
+            parent,
+            layout_type=QVBoxLayout,
+            margins=(0, 0, 0, 0),
+            spacing=12,
+        )
+        layout = self.layout()
         self.title = QLabel()
         self.title.setWordWrap(True)
         self.title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)

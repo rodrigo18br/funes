@@ -14,11 +14,14 @@ class WelcomeView(FunesWidget):
     """Default central panel with library stats."""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
+        super().__init__(
+            parent,
+            layout_type=QVBoxLayout,
+            spacing=10,
+            alignment=Qt.AlignmentFlag.AlignCenter,
+        )
         self.setObjectName("welcomeView")
-        layout = QVBoxLayout(self)
-        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.setSpacing(10)
+        layout = self.layout()
 
         self.title = QLabel("Funes")
         self.title.setObjectName("welcomeTitle")
