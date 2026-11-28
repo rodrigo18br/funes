@@ -2,23 +2,35 @@ from __future__ import annotations
 
 from unittest import mock
 
+import pytest
 from PyQt6.QtCore import QSettings, Qt
 from PyQt6.QtGui import QPixmap
-from PyQt6.QtWidgets import QLabel, QMessageBox, QToolButton
+from PyQt6.QtWidgets import (
+    QHBoxLayout,
+    QMessageBox,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
-from funes.interface.main_window import (
+import funes.interface.widgets as public_widgets
+from funes.interface.constants import (
     MODEL_WARMUP_FAILED,
     MODEL_WARMUP_FINISHED,
     MODEL_WARMUP_RUNNING,
-    MainWindow,
 )
+from funes.interface.main_window import MainWindow
 from funes.interface.service import DirectorySummary, ImageRecord, InterfaceService, LibraryStats
+from funes.interface.styles import DARK_STYLESHEET, LIGHT_STYLESHEET
 from funes.interface.widgets import (
+    ElideLabel,
+    FunesWidget,
     DirectoryContentsView,
     DirectoryRowWidget,
     DirectoryTreePanel,
     ImageDetailsView,
-    ElideLabel,
+    SearchBar,
+    WelcomeView
 )
 
 
@@ -34,6 +46,198 @@ def _service_with_library(
     )
     service.directory_listing.return_value = directories or []
     return service
+
+
+def test_widgets_package_reexports_public_api() -> None:
+    expected_exports = {
+        "DirectoryContentsView",
+        "DirectoryRowWidget",
+        "DirectoryTreePanel",
+        "ElideLabel",
+        "FunesWidget",
+        "IMAGE_COUNT_ROLE",
+        "ImageDetailsView",
+        "SearchBar",
+        "Separator",
+        "WelcomeView",
+    }
+
+    assert set(public_widgets.__all__) == expected_exports
+    assert public_widgets.DirectoryContentsView is DirectoryContentsView
+    assert public_widgets.DirectoryRowWidget is DirectoryRowWidget
+    assert public_widgets.DirectoryTreePanel is DirectoryTreePanel
+    assert public_widgets.ElideLabel is ElideLabel
+    assert public_widgets.ImageDetailsView is ImageDetailsView
+
+
+def test_funes_widget_preserves_parent(qtbot) -> None:
+    parent = QWidget()
+    qtbot.addWidget(parent)
+
+    widget = FunesWidget(parent)
+
+    assert widget.parentWidget() is parent
+
+
+@pytest.mark.parametrize("layout_type", [QVBoxLayout, QHBoxLayout])
+def test_funes_widget_creates_requested_layout(qtbot, layout_type) -> None:
+    widget = FunesWidget(layout_type=layout_type)
+    qtbot.addWidget(widget)
+
+    assert isinstance(widget.layout(), layout_type)
+
+
+def test_funes_widget_applies_layout_settings(qtbot) -> None:
+    widget = FunesWidget(
+        layout_type=QVBoxLayout,
+        margins=(1, 2, 3, 4),
+        spacing=5,
+        alignment=Qt.AlignmentFlag.AlignCenter,
+    )
+    qtbot.addWidget(widget)
+    layout = widget.layout()
+    margins = layout.contentsMargins()
+
+    assert (margins.left(), margins.top(), margins.right(), margins.bottom()) == (
+        1,
+        2,
+        3,
+        4,
+    )
+    assert layout.spacing() == 5
+    assert layout.alignment() == Qt.AlignmentFlag.AlignCenter
+
+
+def test_funes_widget_preserves_layout_defaults(qtbot) -> None:
+    expected_widget = QWidget()
+    expected_layout = QVBoxLayout(expected_widget)
+    qtbot.addWidget(expected_widget)
+    widget = FunesWidget(layout_type=QVBoxLayout)
+    qtbot.addWidget(widget)
+    layout = widget.layout()
+
+    assert layout.contentsMargins() == expected_layout.contentsMargins()
+    assert layout.spacing() == expected_layout.spacing()
+    assert layout.alignment() == expected_layout.alignment()
+
+
+@pytest.mark.parametrize(
+    (
+        "widget_type",
+        "args",
+        "layout_type",
+        "expected_margins",
+        "expected_spacing",
+        "expected_alignment",
+        "expected_stretches",
+    ),
+    [
+        pytest.param(
+            DirectoryTreePanel,
+            (),
+            QVBoxLayout,
+            (14, 14, 14, 14),
+            10,
+            None,
+            ((1, 1),),
+            id="directory-tree-panel",
+        ),
+        pytest.param(
+            DirectoryRowWidget,
+            ("/photos", 3, False),
+            QHBoxLayout,
+            (8, 6, 4, 6),
+            8,
+            None,
+            ((0, 1),),
+            id="directory-row",
+        ),
+        pytest.param(
+            SearchBar,
+            (),
+            QHBoxLayout,
+            (0, 0, 0, 0),
+            8,
+            None,
+            ((0, 1),),
+            id="search-bar",
+        ),
+        pytest.param(
+            DirectoryContentsView,
+            (),
+            QVBoxLayout,
+            (0, 0, 0, 0),
+            12,
+            None,
+            ((1, 1),),
+            id="directory-contents",
+        ),
+        pytest.param(
+            ImageDetailsView,
+            (),
+            QVBoxLayout,
+            (0, 0, 0, 0),
+            12,
+            None,
+            ((1, 1),),
+            id="image-details",
+        ),
+        pytest.param(
+            WelcomeView,
+            (),
+            QVBoxLayout,
+            None,
+            10,
+            Qt.AlignmentFlag.AlignCenter,
+            (),
+            id="welcome-view",
+        ),
+    ],
+)
+def test_migrated_widget_layout_configuration(
+    qtbot,
+    widget_type,
+    args,
+    layout_type,
+    expected_margins,
+    expected_spacing,
+    expected_alignment,
+    expected_stretches,
+) -> None:
+    widget = widget_type(*args)
+    qtbot.addWidget(widget)
+    layout = widget.layout()
+    margins = layout.contentsMargins()
+
+    if expected_margins is None:
+        default_widget = QWidget()
+        default_layout = layout_type(default_widget)
+        qtbot.addWidget(default_widget)
+        expected_margins = default_layout.contentsMargins()
+    else:
+        expected_margins = type(margins)(*expected_margins)
+
+    assert isinstance(layout, layout_type)
+    assert margins == expected_margins
+    assert layout.spacing() == expected_spacing
+    if expected_alignment is None:
+        assert not layout.alignment()
+    else:
+        assert layout.alignment() == expected_alignment
+    for index, stretch in expected_stretches:
+        assert layout.stretch(index) == stretch
+
+
+def test_image_details_preserves_nested_layout_stretches(qtbot) -> None:
+    widget = ImageDetailsView()
+    qtbot.addWidget(widget)
+    layout = widget.layout()
+    actions = layout.itemAt(0).layout()
+    content = layout.itemAt(1).layout()
+
+    assert actions.stretch(2) == 1
+    assert content.stretch(0) == 3
+    assert content.stretch(1) == 2
 
 
 def test_main_window_constructs_shell(qtbot, tmp_path) -> None:
@@ -705,5 +909,15 @@ def test_main_window_theme_switch_persists(qtbot, tmp_path) -> None:
     qtbot.mouseClick(window.theme_button, Qt.MouseButton.LeftButton)
 
     assert window.theme_button.isChecked()
-    assert "background: #171a1c" in window.styleSheet()
+    assert window.styleSheet() == DARK_STYLESHEET
     assert QSettings("Funes", "Funes").value("theme") == "dark"
+
+
+def test_main_window_applies_extracted_light_style(qtbot, tmp_path) -> None:
+    QSettings("Funes", "Funes").clear()
+    service = _service_with_library()
+    window = MainWindow(tmp_path / "funes.db", service=service)
+    qtbot.addWidget(window)
+
+    assert not window.theme_button.isChecked()
+    assert window.styleSheet() == LIGHT_STYLESHEET
