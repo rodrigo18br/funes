@@ -7,9 +7,11 @@ from PyQt6.QtCore import QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QPushButton,
     QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
@@ -25,6 +27,7 @@ class DirectoryContentsView(FunesWidget):
 
     image_selected = pyqtSignal(object)
     next_batch_requested = pyqtSignal()
+    back_requested = pyqtSignal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(
@@ -34,10 +37,20 @@ class DirectoryContentsView(FunesWidget):
             spacing=12,
         )
         layout = self.layout()
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        self.back_button = QPushButton("Back")
+        self.back_button.setObjectName("similarResultsBackButton")
+        self.back_button.setAccessibleName("Back from similar images")
+        self.back_button.setToolTip("Back to image details")
+        self.back_button.clicked.connect(self.back_requested.emit)
+        self.back_button.setVisible(False)
+        header.addWidget(self.back_button)
         self.title = QLabel()
         self.title.setWordWrap(True)
         self.title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        layout.addWidget(self.title)
+        header.addWidget(self.title, 1)
+        layout.addLayout(header)
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
         self.message = QLabel()
@@ -96,6 +109,17 @@ class DirectoryContentsView(FunesWidget):
 
     def set_loading_more(self, loading: bool) -> None:
         self._loading_more = loading
+
+    def set_back_visible(self, visible: bool) -> None:
+        self.back_button.setVisible(visible)
+
+    def image_records(self) -> list[ImageRecord]:
+        records = []
+        for index in range(self.image_list.count()):
+            record = self.image_list.item(index).data(Qt.ItemDataRole.UserRole)
+            if isinstance(record, ImageRecord):
+                records.append(record)
+        return records
 
     def _add_image_item(self, record: ImageRecord) -> None:
         item = QListWidgetItem()
