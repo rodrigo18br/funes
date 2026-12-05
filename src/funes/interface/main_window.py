@@ -1,6 +1,7 @@
 """Main window shell for the Funes interface."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -41,6 +42,31 @@ from .widgets import (
 from .workers import ServiceWorker
 
 
+@dataclass(frozen=True)
+class DetailsNavigationFrame:
+    """Cached state for one image-details screen."""
+
+    record: ImageRecord
+    metadata: dict[str, str]
+
+
+@dataclass(frozen=True)
+class ListNavigationFrame:
+    """Cached state for one directory or search-results screen."""
+
+    mode: str
+    title: str
+    records: tuple[ImageRecord, ...]
+    query: Optional[str]
+    directory_scope: Optional[str]
+    source_image: Optional[str]
+    offset: int
+    has_more: bool
+
+
+NavigationFrame = DetailsNavigationFrame | ListNavigationFrame
+
+
 class MainWindow(QMainWindow):
     """Top-level window for the desktop interface."""
 
@@ -53,12 +79,14 @@ class MainWindow(QMainWindow):
         self.selected_directory: Optional[str] = None
         self._directory_counts: dict[str, int] = {}
         self._workers: set[tuple[QThread, ServiceWorker]] = set()
-        self._last_list_widget: Optional[QWidget] = None
+        self._navigation_stack: list[NavigationFrame] = []
         self._list_mode: Optional[str] = None
         self._active_title = ""
         self._active_query: Optional[str] = None
         self._active_directory_scope: Optional[str] = None
         self._active_source_image: Optional[str] = None
+        self._current_details_record: Optional[ImageRecord] = None
+        self._current_details_metadata: Optional[dict[str, str]] = None
         self._list_offset = 0
         self._list_has_more = False
         self._list_page_worker_running = False
@@ -132,8 +160,9 @@ class MainWindow(QMainWindow):
         self.directory_view = DirectoryContentsView()
         self.directory_view.image_selected.connect(self._show_image_details)
         self.directory_view.next_batch_requested.connect(self._request_next_list_batch)
+        self.directory_view.back_requested.connect(self._navigate_back)
         self.details_view = ImageDetailsView()
-        self.details_view.back_requested.connect(self._go_back_to_list)
+        self.details_view.back_requested.connect(self._navigate_back)
         self.details_view.similar_requested.connect(self._request_similar_images)
         self.stack.addWidget(self.welcome_view)
         self.stack.addWidget(self.directory_view)
@@ -145,6 +174,7 @@ class MainWindow(QMainWindow):
 
     def _select_directory(self, directory: str) -> None:
         if directory not in self._directory_counts:
+            self._clear_navigation()
             self.selected_directory = None
             self.search_bar.set_current_directory(None)
             self.directory_view.set_error(directory, "This directory is not indexed.")
@@ -154,7 +184,6 @@ class MainWindow(QMainWindow):
         self.search_bar.set_current_directory(directory)
         self.directory_view.set_loading(directory)
         self.stack.setCurrentWidget(self.directory_view)
-        self._last_list_widget = self.directory_view
         self._reset_list_state(
             LIST_MODE_DIRECTORY,
             directory,
@@ -171,7 +200,6 @@ class MainWindow(QMainWindow):
         title = f'Search: "{query}" in {label}'
         self.directory_view.set_loading(title, "Searching...")
         self.stack.setCurrentWidget(self.directory_view)
-        self._last_list_widget = self.directory_view
         self._reset_list_state(
             LIST_MODE_TEXT_SEARCH,
             title,
@@ -204,6 +232,7 @@ class MainWindow(QMainWindow):
             self._select_directory(directory)
 
     def _fail_import(self, directory: str, message: str) -> None:
+        self._clear_navigation()
         self.directory_panel.mark_importing(directory, False)
         self.statusBar().showMessage(f"Import failed: {message}", 7000)
         self.directory_view.set_error(directory, message)
@@ -234,6 +263,7 @@ class MainWindow(QMainWindow):
         self._removing_directories.discard(directory)
         removed_count = removed if isinstance(removed, int) else 0
         if removed_count <= 0:
+            self._clear_navigation()
             self.directory_panel.mark_removing(directory, False)
             self.statusBar().showMessage(f"{directory} is not indexed.", 7000)
             self.directory_view.set_error(directory, "This directory is not indexed.")
@@ -251,11 +281,8 @@ class MainWindow(QMainWindow):
             self.selected_directory = None
             self.search_bar.set_current_directory(None)
         if removed_was_selected or removed_was_active_scope:
-            self._list_request_id += 1
-            self._list_mode = None
+            self._clear_navigation()
             self._active_directory_scope = None
-            self._last_list_widget = None
-            self.directory_view.set_loading_more(False)
             self.stack.setCurrentWidget(self.welcome_view)
 
     def _fail_remove_directory(self, directory: str, message: str) -> None:
@@ -266,26 +293,22 @@ class MainWindow(QMainWindow):
     def _show_image_details(self, record: object) -> None:
         if not isinstance(record, ImageRecord):
             return
-        self._last_list_widget = self.stack.currentWidget()
-        metadata = self.service.image_metadata(record.path)
+        metadata = dict(self.service.image_metadata(record.path))
+        self._push_current_navigation_frame()
         self.details_view.set_image(record, metadata)
+        self._current_details_record = record
+        self._current_details_metadata = metadata
         self.stack.setCurrentWidget(self.details_view)
-
-    def _go_back_to_list(self) -> None:
-        if self._last_list_widget is not None:
-            self.stack.setCurrentWidget(self._last_list_widget)
-            return
-        self.stack.setCurrentWidget(self.welcome_view)
 
     def _request_similar_images(self, record: object) -> None:
         if self._model_warmup_state == MODEL_WARMUP_RUNNING:
             self._show_model_waiting_message()
             return
         if isinstance(record, ImageRecord):
+            self._push_current_navigation_frame()
             title = f'Search: similar images to "{record.path}"'
             self.directory_view.set_loading(title, "Searching...")
             self.stack.setCurrentWidget(self.directory_view)
-            self._last_list_widget = self.directory_view
             self._reset_list_state(
                 LIST_MODE_SIMILAR_IMAGES,
                 title,
@@ -301,6 +324,8 @@ class MainWindow(QMainWindow):
         directory_scope: Optional[str] = None,
         source_image: Optional[str] = None,
     ) -> None:
+        if mode != LIST_MODE_SIMILAR_IMAGES:
+            self._navigation_stack.clear()
         self._list_request_id += 1
         self._list_mode = mode
         self._active_title = title
@@ -309,6 +334,75 @@ class MainWindow(QMainWindow):
         self._active_source_image = source_image
         self._list_offset = 0
         self._list_has_more = True
+        self._list_page_worker_running = False
+        self.directory_view.set_loading_more(False)
+        self.directory_view.set_back_visible(mode == LIST_MODE_SIMILAR_IMAGES)
+
+    def _push_current_navigation_frame(self) -> None:
+        frame = self._current_navigation_frame()
+        if frame is not None:
+            self._navigation_stack.append(frame)
+
+    def _current_navigation_frame(self) -> Optional[NavigationFrame]:
+        current_widget = self.stack.currentWidget()
+        if (
+            current_widget == self.details_view
+            and self._current_details_record is not None
+            and self._current_details_metadata is not None
+        ):
+            return DetailsNavigationFrame(
+                self._current_details_record,
+                dict(self._current_details_metadata),
+            )
+        if current_widget == self.directory_view and self._list_mode is not None:
+            return ListNavigationFrame(
+                mode=self._list_mode,
+                title=self._active_title,
+                records=tuple(self.directory_view.image_records()),
+                query=self._active_query,
+                directory_scope=self._active_directory_scope,
+                source_image=self._active_source_image,
+                offset=self._list_offset,
+                has_more=self._list_has_more,
+            )
+        return None
+
+    def _navigate_back(self) -> None:
+        self._invalidate_list_request()
+        if not self._navigation_stack:
+            self._list_mode = None
+            self.directory_view.set_back_visible(False)
+            self.stack.setCurrentWidget(self.welcome_view)
+            return
+        frame = self._navigation_stack.pop()
+        if isinstance(frame, DetailsNavigationFrame):
+            self.details_view.set_image(frame.record, frame.metadata)
+            self._current_details_record = frame.record
+            self._current_details_metadata = dict(frame.metadata)
+            self.stack.setCurrentWidget(self.details_view)
+            return
+        self._restore_list_frame(frame)
+
+    def _restore_list_frame(self, frame: ListNavigationFrame) -> None:
+        self._list_mode = frame.mode
+        self._active_title = frame.title
+        self._active_query = frame.query
+        self._active_directory_scope = frame.directory_scope
+        self._active_source_image = frame.source_image
+        self._list_offset = frame.offset
+        self._list_has_more = frame.has_more
+        self.directory_view.set_images(frame.title, frame.records)
+        self.directory_view.set_back_visible(frame.mode == LIST_MODE_SIMILAR_IMAGES)
+        self.stack.setCurrentWidget(self.directory_view)
+
+    def _clear_navigation(self) -> None:
+        self._navigation_stack.clear()
+        self._invalidate_list_request()
+        self._list_mode = None
+        self.directory_view.set_back_visible(False)
+
+    def _invalidate_list_request(self) -> None:
+        self._list_request_id += 1
         self._list_page_worker_running = False
         self.directory_view.set_loading_more(False)
 
