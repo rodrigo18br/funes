@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -15,6 +16,9 @@ from PyQt6.QtWidgets import (
 
 import funes.interface.widgets as public_widgets
 from funes.interface.constants import (
+    LIST_MODE_DIRECTORY,
+    LIST_MODE_SIMILAR_IMAGES,
+    LIST_MODE_TEXT_SEARCH,
     MODEL_WARMUP_FAILED,
     MODEL_WARMUP_FINISHED,
     MODEL_WARMUP_RUNNING,
@@ -793,6 +797,139 @@ def test_image_list_view_appends_records_without_clearing(qtbot, tmp_path) -> No
     assert "two.jpg" in view.image_list.item(1).text()
 
 
+def test_image_list_view_replacement_resets_scroll_without_requesting_page(
+    qtbot,
+) -> None:
+    view = DirectoryContentsView()
+    qtbot.addWidget(view)
+    view.resize(240, 180)
+    view.show()
+    qtbot.waitExposed(view)
+    records = [
+        ImageRecord(f"/photos/{index}.jpg", f"{index}.jpg", "/photos")
+        for index in range(40)
+    ]
+    view.set_images("First results", records)
+    scrollbar = view.image_list.verticalScrollBar()
+    qtbot.waitUntil(lambda: scrollbar.maximum() > scrollbar.minimum())
+    qtbot.waitUntil(lambda: not view._resetting_scroll)
+    scrollbar.setValue(scrollbar.maximum())
+    next_batch_requested = mock.Mock()
+    view.next_batch_requested.connect(next_batch_requested)
+
+    view.set_images("Replacement results", reversed(records))
+
+    qtbot.waitUntil(lambda: not view._resetting_scroll)
+    assert scrollbar.value() == scrollbar.minimum()
+    next_batch_requested.assert_not_called()
+
+
+def test_image_list_view_append_preserves_scroll_position(qtbot) -> None:
+    view = DirectoryContentsView()
+    qtbot.addWidget(view)
+    view.resize(240, 180)
+    view.show()
+    qtbot.waitExposed(view)
+    initial_records = [
+        ImageRecord(f"/photos/{index}.jpg", f"{index}.jpg", "/photos")
+        for index in range(40)
+    ]
+    view.set_images("Results", initial_records)
+    scrollbar = view.image_list.verticalScrollBar()
+    qtbot.waitUntil(lambda: scrollbar.maximum() > scrollbar.minimum())
+    qtbot.waitUntil(lambda: not view._resetting_scroll)
+    scrollbar.setValue(scrollbar.maximum() // 2)
+    previous_position = scrollbar.value()
+    next_records = [
+        ImageRecord(f"/photos/{index}.jpg", f"{index}.jpg", "/photos")
+        for index in range(40, 50)
+    ]
+
+    view.append_images("Results", next_records)
+
+    assert scrollbar.value() == previous_position
+
+
+def test_image_list_view_back_action_is_accessible_and_mode_controlled(qtbot) -> None:
+    view = DirectoryContentsView()
+    qtbot.addWidget(view)
+    back_requested = mock.Mock()
+    view.back_requested.connect(back_requested)
+
+    assert view.back_button.isHidden()
+    assert view.back_button.objectName() == "similarResultsBackButton"
+    assert view.back_button.accessibleName() == "Back from similar images"
+    assert view.back_button.toolTip() == "Back to image details"
+
+    view.set_back_visible(True)
+
+    assert not view.back_button.isHidden()
+    with qtbot.waitSignal(view.back_requested):
+        view.back_button.click()
+    back_requested.assert_called_once_with()
+
+    view.set_back_visible(False)
+
+    assert view.back_button.isHidden()
+
+
+@mock.patch.object(MainWindow, "_start_model_warmup", autospec=True)
+@pytest.mark.parametrize(
+    ("mode", "state"),
+    [
+        pytest.param(
+            LIST_MODE_DIRECTORY,
+            {"directory_scope": "/photos"},
+            id="directory",
+        ),
+        pytest.param(
+            LIST_MODE_TEXT_SEARCH,
+            {"query": "blue chair"},
+            id="text-search",
+        ),
+        pytest.param(
+            LIST_MODE_SIMILAR_IMAGES,
+            {"source_image": "/photos/source.jpg"},
+            id="similar-images",
+        ),
+    ],
+)
+def test_main_window_initial_list_paths_reset_scroll_to_first_result(
+    start_model_warmup, qtbot, tmp_path, mode, state
+) -> None:
+    window = MainWindow(tmp_path / "funes.db", service=_service_with_library())
+    qtbot.addWidget(window)
+    window.resize(700, 360)
+    window.show()
+    qtbot.waitExposed(window)
+    previous_records = [
+        ImageRecord(f"/photos/old-{index}.jpg", f"old-{index}.jpg", "/photos")
+        for index in range(40)
+    ]
+    new_records = [
+        ImageRecord(f"/photos/new-{index}.jpg", f"new-{index}.jpg", "/photos")
+        for index in range(40)
+    ]
+    window.directory_view.set_images("Previous results", previous_records)
+    window.stack.setCurrentWidget(window.directory_view)
+    scrollbar = window.directory_view.image_list.verticalScrollBar()
+    qtbot.waitUntil(lambda: scrollbar.maximum() > scrollbar.minimum())
+    qtbot.waitUntil(lambda: not window.directory_view._resetting_scroll)
+    scrollbar.setValue(scrollbar.maximum() // 2)
+    assert scrollbar.value() > scrollbar.minimum()
+    window._reset_list_state(mode, "New results", **state)
+    request_id = window._list_request_id
+
+    window._finish_list_page(request_id, "New results", True, new_records)
+
+    qtbot.waitUntil(lambda: not window.directory_view._resetting_scroll)
+    assert scrollbar.value() == scrollbar.minimum()
+    assert window.directory_view.image_records()[0] == new_records[0]
+    assert window.directory_view.back_button.isHidden() == (
+        mode != LIST_MODE_SIMILAR_IMAGES
+    )
+
+
 def test_image_list_view_requests_next_batch_at_bottom(qtbot) -> None:
     view = DirectoryContentsView()
     qtbot.addWidget(view)
@@ -804,6 +941,7 @@ def test_image_list_view_requests_next_batch_at_bottom(qtbot) -> None:
     view.resize(220, 180)
     view.show()
     qtbot.waitExposed(view)
+    qtbot.waitUntil(lambda: not view._resetting_scroll)
 
     with qtbot.waitSignal(view.next_batch_requested):
         scrollbar = view.image_list.verticalScrollBar()
@@ -847,6 +985,25 @@ def test_image_details_view_shows_metadata_and_similar_action(qtbot, tmp_path) -
     assert blocker.args == [record]
 
 
+def test_image_details_view_resets_metadata_scroll_for_new_image(qtbot) -> None:
+    view = ImageDetailsView()
+    qtbot.addWidget(view)
+    view.resize(700, 320)
+    view.show()
+    qtbot.waitExposed(view)
+    first = ImageRecord("/photos/one.jpg", "one.jpg", "/photos")
+    second = ImageRecord("/photos/two.jpg", "two.jpg", "/photos")
+    metadata = {f"Field {index}": f"Value {index}" for index in range(50)}
+    view.set_image(first, metadata)
+    scrollbar = view.metadata.verticalScrollBar()
+    qtbot.waitUntil(lambda: scrollbar.maximum() > scrollbar.minimum())
+    scrollbar.setValue(scrollbar.maximum())
+
+    view.set_image(second, metadata)
+
+    qtbot.waitUntil(lambda: scrollbar.value() == scrollbar.minimum())
+
+
 @mock.patch.object(MainWindow, "_run_worker", autospec=True)
 def test_main_window_similar_action_requests_service_call(run_worker, qtbot, tmp_path) -> None:
     service = _service_with_library()
@@ -865,8 +1022,231 @@ def test_main_window_similar_action_requests_service_call(run_worker, qtbot, tmp
     window._request_similar_images(source)
 
     service.similar_images.assert_called_once_with("/photos/one.jpg", limit=10, offset=0)
+    assert window._list_mode == LIST_MODE_SIMILAR_IMAGES
+    assert window._active_source_image == source.path
+    assert window._navigation_stack == []
+    assert not window.directory_view.back_button.isHidden()
     assert window.directory_view.image_list.count() == 1
     assert "two.jpg" in window.directory_view.image_list.item(0).text()
+
+
+@mock.patch.object(MainWindow, "_run_worker", autospec=True)
+def test_main_window_back_from_similar_results_restores_cached_source_details(
+    run_worker, qtbot, tmp_path
+) -> None:
+    service = _service_with_library()
+    source = ImageRecord("/photos/one.jpg", "one.jpg", "/photos")
+    match = ImageRecord("/photos/two.jpg", "two.jpg", "/photos")
+    source_metadata = {"Filename": "one.jpg", "Format": "JPEG"}
+    match_metadata = {"Filename": "two.jpg", "Format": "JPEG"}
+    service.image_metadata.side_effect = [source_metadata, match_metadata]
+    service.similar_images.return_value = [match]
+
+    def run_now(_window, call, on_finished, _on_failed) -> None:
+        on_finished(call())
+
+    run_worker.side_effect = run_now
+    window = MainWindow(tmp_path / "funes.db", service=service)
+    qtbot.addWidget(window)
+    window.directory_view.set_images("Photos", [source])
+    window.stack.setCurrentWidget(window.directory_view)
+    window._show_image_details(source)
+    window._request_similar_images(source)
+
+    assert not window.directory_view.back_button.isHidden()
+    assert window._navigation_stack
+    assert window._navigation_stack[-1].record is source
+
+    window._show_image_details(match)
+    window.details_view.back_button.click()
+
+    assert window.stack.currentWidget() == window.directory_view
+
+    window.directory_view.back_button.click()
+
+    assert window.stack.currentWidget() == window.details_view
+    assert window._current_details_record is source
+    assert window.details_view.metadata.item(0, 1).text() == "one.jpg"
+    assert service.image_metadata.call_args_list == [
+        mock.call(source.path),
+        mock.call(match.path),
+    ]
+
+
+@mock.patch.object(MainWindow, "_run_worker", autospec=True)
+def test_nested_similar_navigation_restores_b_then_a_results_then_a_details(
+    run_worker, qtbot, tmp_path
+) -> None:
+    service = _service_with_library()
+    image_a = ImageRecord("/photos/a.jpg", "a.jpg", "/photos")
+    image_b = ImageRecord("/photos/b.jpg", "b.jpg", "/photos")
+    image_c = ImageRecord("/photos/c.jpg", "c.jpg", "/photos")
+    extra_matches = [
+        ImageRecord(f"/photos/extra-{index}.jpg", f"extra-{index}.jpg", "/photos")
+        for index in range(9)
+    ]
+    matches_by_source = {
+        image_a.path: [image_b, *extra_matches],
+        image_b.path: [image_c],
+    }
+    service.image_metadata.side_effect = lambda path: {
+        "Filename": Path(path).name,
+    }
+    service.similar_images.side_effect = (
+        lambda path, limit, offset: matches_by_source[path]
+    )
+
+    def run_now(_window, call, on_finished, _on_failed) -> None:
+        on_finished(call())
+
+    run_worker.side_effect = run_now
+    window = MainWindow(tmp_path / "funes.db", service=service)
+    qtbot.addWidget(window)
+    window._reset_list_state(
+        LIST_MODE_DIRECTORY,
+        "Photos",
+        directory_scope="/photos",
+    )
+    window.directory_view.set_images("Photos", [image_a])
+    window.stack.setCurrentWidget(window.directory_view)
+
+    window._show_image_details(image_a)
+    window._request_similar_images(image_a)
+    window._show_image_details(image_b)
+    window._request_similar_images(image_b)
+    stale_request_id = window._list_request_id
+
+    window.directory_view.back_button.click()
+
+    assert window.stack.currentWidget() == window.details_view
+    assert window._current_details_record is image_b
+
+    window._finish_list_page(stale_request_id, "Stale results", True, [image_c])
+
+    assert window.stack.currentWidget() == window.details_view
+    assert window._current_details_record is image_b
+
+    window.details_view.back_button.click()
+
+    assert window.stack.currentWidget() == window.directory_view
+    assert window._active_source_image == image_a.path
+    assert window.directory_view.image_records() == [image_b, *extra_matches]
+    assert window._list_offset == 10
+    assert window._list_has_more
+
+    window.directory_view.back_button.click()
+
+    assert window.stack.currentWidget() == window.details_view
+    assert window._current_details_record is image_a
+    assert window.details_view.metadata.item(0, 1).text() == "a.jpg"
+    assert service.image_metadata.call_args_list == [
+        mock.call(image_a.path),
+        mock.call(image_b.path),
+    ]
+
+
+@mock.patch.object(MainWindow, "_run_worker", autospec=True)
+def test_similar_navigation_supports_more_than_two_nested_images(
+    run_worker, qtbot, tmp_path
+) -> None:
+    service = _service_with_library()
+    images = [
+        ImageRecord(f"/photos/{name}.jpg", f"{name}.jpg", "/photos")
+        for name in ("a", "b", "c", "d")
+    ]
+    matches_by_source = {
+        images[index].path: [images[index + 1]]
+        for index in range(len(images) - 1)
+    }
+    service.image_metadata.side_effect = lambda path: {"Filename": Path(path).name}
+    service.similar_images.side_effect = (
+        lambda path, limit, offset: matches_by_source[path]
+    )
+
+    def run_now(_window, call, on_finished, _on_failed) -> None:
+        on_finished(call())
+
+    run_worker.side_effect = run_now
+    window = MainWindow(tmp_path / "funes.db", service=service)
+    qtbot.addWidget(window)
+    window._reset_list_state(
+        LIST_MODE_DIRECTORY,
+        "Photos",
+        directory_scope="/photos",
+    )
+    window.directory_view.set_images("Photos", [images[0]])
+    window.stack.setCurrentWidget(window.directory_view)
+    window._show_image_details(images[0])
+
+    for source, match in zip(images, images[1:]):
+        window._request_similar_images(source)
+        window._show_image_details(match)
+
+    for expected_source, expected_details in (
+        (images[2], images[2]),
+        (images[1], images[1]),
+        (images[0], images[0]),
+    ):
+        window.details_view.back_button.click()
+        assert window.stack.currentWidget() == window.directory_view
+        assert window._active_source_image == expected_source.path
+        window.directory_view.back_button.click()
+        assert window.stack.currentWidget() == window.details_view
+        assert window._current_details_record is expected_details
+
+
+def test_main_window_stale_similar_back_falls_back_to_welcome(qtbot, tmp_path) -> None:
+    window = MainWindow(tmp_path / "funes.db", service=_service_with_library())
+    qtbot.addWidget(window)
+    window._reset_list_state(
+        LIST_MODE_SIMILAR_IMAGES,
+        "Similar images",
+        source_image="/photos/one.jpg",
+    )
+    window.stack.setCurrentWidget(window.directory_view)
+
+    window.directory_view.back_button.click()
+
+    assert window.stack.currentWidget() == window.welcome_view
+    assert window._list_mode is None
+    assert window.directory_view.back_button.isHidden()
+
+
+@pytest.mark.parametrize(
+    ("mode", "title", "state"),
+    [
+        pytest.param(
+            LIST_MODE_DIRECTORY,
+            "/photos",
+            {"directory_scope": "/photos"},
+            id="directory",
+        ),
+        pytest.param(
+            LIST_MODE_TEXT_SEARCH,
+            'Search: "blue chair" in all images',
+            {"query": "blue chair"},
+            id="text-search",
+        ),
+    ],
+)
+def test_main_window_new_top_level_list_clears_navigation_history(
+    qtbot, tmp_path, mode, title, state
+) -> None:
+    source = ImageRecord("/photos/one.jpg", "one.jpg", "/photos")
+    service = _service_with_library()
+    service.image_metadata.return_value = {"Filename": source.filename}
+    window = MainWindow(tmp_path / "funes.db", service=service)
+    qtbot.addWidget(window)
+    window._show_image_details(source)
+    window._push_current_navigation_frame()
+
+    assert window._navigation_stack
+
+    window._reset_list_state(mode, title, **state)
+
+    assert window._list_mode == mode
+    assert window._navigation_stack == []
+    assert window.directory_view.back_button.isHidden()
 
 
 @mock.patch.object(MainWindow, "_run_worker", autospec=True)
