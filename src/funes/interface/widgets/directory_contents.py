@@ -3,13 +3,15 @@ from __future__ import annotations
 
 from typing import Iterable, Optional
 
-from PyQt6.QtCore import QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QPushButton,
     QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
@@ -25,6 +27,7 @@ class DirectoryContentsView(FunesWidget):
 
     image_selected = pyqtSignal(object)
     next_batch_requested = pyqtSignal()
+    back_requested = pyqtSignal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(
@@ -34,10 +37,20 @@ class DirectoryContentsView(FunesWidget):
             spacing=12,
         )
         layout = self.layout()
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        self.back_button = QPushButton("Back")
+        self.back_button.setObjectName("similarResultsBackButton")
+        self.back_button.setAccessibleName("Back from similar images")
+        self.back_button.setToolTip("Back to image details")
+        self.back_button.clicked.connect(self.back_requested.emit)
+        self.back_button.setVisible(False)
+        header.addWidget(self.back_button)
         self.title = QLabel()
         self.title.setWordWrap(True)
         self.title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        layout.addWidget(self.title)
+        header.addWidget(self.title, 1)
+        layout.addLayout(header)
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
         self.message = QLabel()
@@ -56,6 +69,7 @@ class DirectoryContentsView(FunesWidget):
         )
         self.stack.addWidget(self.image_list)
         self._loading_more = False
+        self._resetting_scroll = False
 
     def set_directory(self, directory: str, image_count: int) -> None:
         self.title.setText(f"{directory}\n{image_count} indexed images")
@@ -74,15 +88,18 @@ class DirectoryContentsView(FunesWidget):
 
     def set_images(self, title: str, images: Iterable[ImageRecord]) -> None:
         records = list(images)
+        self._resetting_scroll = True
         self.title.setText(f"{title}\n{len(records)} image{'s' if len(records) != 1 else ''}")
         self.image_list.clear()
         if not records:
             self.message.setText("No images found.")
             self.stack.setCurrentWidget(self.message)
+            self._schedule_scroll_reset()
             return
         self.append_images(title, records)
         self.stack.setCurrentWidget(self.image_list)
         self._loading_more = False
+        self._schedule_scroll_reset()
 
     def append_images(self, title: str, images: Iterable[ImageRecord]) -> None:
         records = list(images)
@@ -97,6 +114,17 @@ class DirectoryContentsView(FunesWidget):
     def set_loading_more(self, loading: bool) -> None:
         self._loading_more = loading
 
+    def set_back_visible(self, visible: bool) -> None:
+        self.back_button.setVisible(visible)
+
+    def image_records(self) -> list[ImageRecord]:
+        records = []
+        for index in range(self.image_list.count()):
+            record = self.image_list.item(index).data(Qt.ItemDataRole.UserRole)
+            if isinstance(record, ImageRecord):
+                records.append(record)
+        return records
+
     def _add_image_item(self, record: ImageRecord) -> None:
         item = QListWidgetItem()
         item.setText(f"{record.filename}\n{record.directory}")
@@ -106,12 +134,24 @@ class DirectoryContentsView(FunesWidget):
         self.image_list.addItem(item)
 
     def _request_next_batch_if_at_bottom(self, value: int) -> None:
-        if self._loading_more or self.stack.currentWidget() != self.image_list:
+        if (
+            self._resetting_scroll
+            or self._loading_more
+            or self.stack.currentWidget() != self.image_list
+        ):
             return
         scrollbar = self.image_list.verticalScrollBar()
         if value == scrollbar.maximum() and scrollbar.maximum() > 0:
             self._loading_more = True
             self.next_batch_requested.emit()
+
+    def _schedule_scroll_reset(self) -> None:
+        QTimer.singleShot(0, self._reset_image_list_scroll)
+
+    def _reset_image_list_scroll(self) -> None:
+        scrollbar = self.image_list.verticalScrollBar()
+        scrollbar.setValue(scrollbar.minimum())
+        self._resetting_scroll = False
 
     def _emit_image_selected(self, item: QListWidgetItem) -> None:
         record = item.data(Qt.ItemDataRole.UserRole)

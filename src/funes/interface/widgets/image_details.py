@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -78,6 +78,7 @@ class ImageDetailsView(FunesWidget):
             self.metadata.setItem(row, 0, QTableWidgetItem(key))
             self.metadata.setItem(row, 1, QTableWidgetItem(value))
         self.metadata.resizeColumnsToContents()
+        QTimer.singleShot(0, self._reset_metadata_scroll)
 
     def set_embedding_actions_enabled(self, enabled: bool) -> None:
         self.similar_button.setEnabled(enabled)
@@ -96,6 +97,12 @@ class ImageDetailsView(FunesWidget):
             Qt.TransformationMode.SmoothTransformation,
         )
         self.image.setPixmap(scaled)
+
+    def _reset_metadata_scroll(self) -> None:
+        vertical_scrollbar = self.metadata.verticalScrollBar()
+        vertical_scrollbar.setValue(vertical_scrollbar.minimum())
+        horizontal_scrollbar = self.metadata.horizontalScrollBar()
+        horizontal_scrollbar.setValue(horizontal_scrollbar.minimum())
 
     def _request_similar(self) -> None:
         if self._record is not None:
